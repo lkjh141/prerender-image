@@ -12,7 +12,8 @@
     "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
   },
   "dependencies": {
-    "prerender": "5.21.6"
+    "prerender": "5.21.6",
+    "ws": "^7.5.14"
   },
   "overrides": {
     "uuid": "^11.1.1"
