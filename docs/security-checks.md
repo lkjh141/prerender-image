@@ -9,7 +9,7 @@ that the files cannot make. The rules for what a usage limit may do are in the l
 | --- | --- | --- | --- | --- |
 | Unit tests, production audit, browser suites | `build.yml` (`test`, `adversarial`) | Yes, through **Verified** | None | Existing. |
 | Image build, smoke test, attack suites, Trivy | `build.yml` (`image`) | Yes, through **Verified** | None | Existing. The job has no write permission. |
-| Publish and attest | `build.yml` (`publish`) | Runs on pushes only; a failure fails **Verified** | None | Holds the only write permissions in the build. |
+| Publish and attest | `build.yml` (`publish`) | Runs on pushes only, and only after every gate has passed; a failure fails **Verified** | None | Holds the only write permissions in the build. Copies the scanned archive; never builds. |
 | Verify the published image | `build.yml` (`verify-published`) | Yes, on pushes | None | Existing. |
 | Secret scan (gitleaks 8.30.1) | `build.yml` (`secrets`) | Yes, through **Verified** | None | A generated canary must be flagged; otherwise the job fails. |
 | Workflow lint (zizmor 1.31.1) | `build.yml` (`workflow-lint`) | Yes at medium and high, through **Verified** | GitHub API budget for the online audits | Runs through `ci/quota-gate.sh`. Low-severity hints do not block. |
@@ -56,7 +56,10 @@ that the files cannot make. The rules for what a usage limit may do are in the l
 
 ## Known limits of this setup
 
-- The publish job rebuilds the image from the build cache written by the scan job. In practice the layers are the same, but the image is
-  built again, so the published digest is not the digest that was scanned. Pushing the scanned digest directly would close that gap. It is
-  not changed here.
+- The image is built once, as an OCI archive, in the `image` job. The tests and the scan run on the image loaded from that archive, and the
+  `publish` job copies **that archive** (checked against its recorded SHA-256) to the registry with `skopeo copy --all`, so the digest that is
+  published is the digest that was scanned, with its provenance and SBOM attestations. `publish` starts only after the image job, the secret
+  scan, the workflow lint and the Dockerfile lint have passed. `test/workflow-gates.test.js` fails if a change rebuilds in `publish` or
+  drops a gate. Loading the archive into Docker for the tests uses the same layers and the same image configuration; Docker records its own
+  manifest, so the registry digest is the archive's, not the local daemon's.
 - zizmor's online audits, Scorecard and CodeQL can only run on GitHub. Their first result after these changes is the check.
