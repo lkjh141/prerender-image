@@ -91,6 +91,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    outputs:
+      archive_sha256: ${{ steps.archive.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -103,24 +105,40 @@ jobs:
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build the image for testing
+      # Build once. The archive built here is the thing that is tested, scanned and, if every gate passes, published: the publish job does not
+      # build again, it copies this archive to the registry (build once, promote the scanned digest). The build carries its provenance and SBOM
+      # attestations, so they travel with the archive.
+      - name: Build the image once, as an OCI archive
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
-          load: true
-          tags: prerender-image:ci
+          outputs: type=oci,dest=${{ runner.temp }}/image.oci.tar
           # Always from nothing, so that `apk upgrade` sees today's packages. A cached layer from an earlier run kept libexpat 2.9.0 after 2.10.0 was
-          # published (2026-11-03): a manual run, a pull request and a push to main all read the same stale `apk upgrade` layer, and the push builds
-          # are the ones that publish. The build takes about half a minute, so the cache saved nothing worth that. The publish job reads the same
-          # GitHub cache this step writes, so what is scanned is still what is published.
+          # published (2026-11-03). The build takes about half a minute, so a cache saves nothing worth that.
           no-cache: true
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
             org.opencontainers.image.description=Hardened, regularly rebuilt container image for the Prerender service
+
+      - name: Record the archive's checksum
+        id: archive
+        run: |
+          set -euo pipefail
+          sha="$(sha256sum "$RUNNER_TEMP/image.oci.tar" | cut -d' ' -f1)"
+          echo "sha256=${sha}" >> "$GITHUB_OUTPUT"
+          echo "OCI archive sha256: ${sha}"
+
+      # The tests and the scan below run on the image loaded from that same archive, so what is checked is what is published.
+      - name: Load the archive into Docker for the tests
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends skopeo; }
+          skopeo copy --override-os linux --override-arch amd64 "oci-archive:${RUNNER_TEMP}/image.oci.tar" docker-daemon:prerender-image:ci
+          docker image inspect prerender-image:ci --format '{{.Id}}'
 
       - name: Smoke test (read-only, no capabilities, unprivileged)
         run: scripts/smoke.sh prerender-image:ci
@@ -159,12 +177,37 @@ jobs:
           format: table
           version: v0.75.0
 
+      # Every run, pull requests included, rehearses the promotion without a registry: the archive is copied with its attestations to a local OCI
+      # layout, as the publish job copies it to ghcr.io. A problem with the archive or the copy shows on the pull request, not on main.
+      - name: Rehearse the promotion (copy the archive with its attestations to a local layout)
+        run: |
+          set -euo pipefail
+          skopeo copy --all --digestfile "$RUNNER_TEMP/dry-digest.txt" "oci-archive:${RUNNER_TEMP}/image.oci.tar" "oci:${RUNNER_TEMP}/dry:rehearsal"
+          digest="$(cat "$RUNNER_TEMP/dry-digest.txt")"
+          echo "digest of the archive's index: ${digest}"
+          blob="$RUNNER_TEMP/dry/blobs/sha256/${digest#sha256:}"
+          test -s "$blob"
+          jq -e '[.manifests[]? | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length >= 1' "$blob"
+
+      - name: Keep the scanned archive for the publish job
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-oci
+          path: ${{ runner.temp }}/image.oci.tar
+          retention-days: 1
+          if-no-files-found: error
+          compression-level: 0
+
   # Publishes on pushes only (not pull requests). The write permissions are granted here alone; the tests, the attack suites and the
-  # scan above run without them.
+  # scan above run without them. Nothing is built here: the job copies the archive that the image job tested and scanned, and it starts only
+  # when every gate has passed (tests, attack suites, image scan, secret scan, workflow lint, Dockerfile lint). A failed gate means nothing is
+  # published.
   publish:
     name: Publish the image and its attestation
-    needs: image
-    if: github.event_name != 'pull_request'
+    needs: [image, secrets, workflow-lint, dockerfile-lint]
+    # Only main and release tags publish. A manual run from another branch builds, tests and scans, and publishes nothing.
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -176,10 +219,6 @@ jobs:
       image: ${{ steps.names.outputs.image }}
       digest: ${{ steps.publish.outputs.digest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
       - name: Work out the image name and tags
         id: names
         run: |
@@ -193,7 +232,21 @@ jobs:
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Fetch the scanned archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-oci
+          path: ${{ runner.temp }}/archive
+
+      - name: Check that it is the archive that was scanned
+        env:
+          EXPECTED: ${{ needs.image.outputs.archive_sha256 }}
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum "$RUNNER_TEMP/archive/image.oci.tar" | cut -d' ' -f1)"
+          echo "expected ${EXPECTED}"
+          echo "actual   ${actual}"
+          [ -n "$EXPECTED" ] && [ "$actual" = "$EXPECTED" ] || { echo "::error::the archive is not the one that was tested and scanned"; exit 1; }
 
       - name: Sign in to the container registry
         uses: docker/login-action@81c6f93d4bc991e510b342a00b419b3bb4efc5c6 # v4.7.0
@@ -202,21 +255,24 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Publish the image
+      - name: Publish the scanned archive, with its attestations, under every tag
         id: publish
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          push: true
-          tags: ${{ steps.names.outputs.tags }}
-          cache-from: type=gha
-          provenance: mode=max
-          sbom: true
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.licenses=MIT
-            org.opencontainers.image.description=Hardened, regularly rebuilt container image for the Prerender service
+        env:
+          TAGS: ${{ steps.names.outputs.tags }}
+        run: |
+          set -euo pipefail
+          command -v skopeo >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends skopeo; }
+          digest=""
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            skopeo copy --all --digestfile "$RUNNER_TEMP/digest.txt" --dest-authfile "$HOME/.docker/config.json" \
+              "oci-archive:${RUNNER_TEMP}/archive/image.oci.tar" "docker://${tag}"
+            this="$(cat "$RUNNER_TEMP/digest.txt")"
+            [ -z "$digest" ] && digest="$this"
+            [ "$this" = "$digest" ] || { echo "::error::tag ${tag} got ${this}, not ${digest}"; exit 1; }
+            echo "published ${tag}"
+          done <<< "$TAGS"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       - name: Attest where and how the image was built
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -226,6 +282,9 @@ jobs:
           push-to-registry: true
 
       - name: Print the digest to pin
+        env:
+          IMAGE: ${{ steps.names.outputs.image }}
+          DIGEST: ${{ steps.publish.outputs.digest }}
         run: |
           {
             echo "### Published"
@@ -233,7 +292,7 @@ jobs:
             echo "Pin this digest in your deployment:"
             echo
             echo '```'
-            echo "${{ steps.names.outputs.image }}@${{ steps.publish.outputs.digest }}"
+            echo "${IMAGE}@${DIGEST}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -266,6 +325,12 @@ jobs:
           ref="${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}"
           docker pull "$ref"
           scripts/smoke.sh "$ref"
+
+      - name: The provenance and SBOM attestations travelled with the image
+        run: |
+          set -euo pipefail
+          ref="${{ needs.publish.outputs.image }}@${{ needs.publish.outputs.digest }}"
+          docker buildx imagetools inspect --raw "$ref" | jq -e '[.manifests[]? | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length >= 1'
 
       - name: Verify the build attestation
         env:
