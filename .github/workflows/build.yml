@@ -165,17 +165,60 @@ jobs:
           docker rm -f suite >/dev/null 2>&1 || true
           exit "$status"
 
+      # The policy (scripts/vuln-policy.js, tests in test/vuln-policy.test.js) is the one place that says what may be accepted: a dated exception
+      # in security/vulnerability-exceptions.json (an owner, a reason, at most 30 days). Active exceptions are handed to Trivy as its ignore
+      # file, and the same file is read by the Grype policy step below.
+      - name: Prepare the dated exceptions
+        run: node scripts/vuln-policy.js --exceptions security/vulnerability-exceptions.json --trivyignore "$RUNNER_TEMP/trivyignore"
+
       - name: Scan for fixable HIGH and CRITICAL vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: prerender-image:ci
           severity: HIGH,CRITICAL
-          # A vulnerability that has no fixed version yet cannot be acted on; it is reported by the scan summary, not blocked.
-          # Everything that has a fix blocks the build, and the weekly rebuild picks the fix up.
+          # A vulnerability that has no fixed version yet cannot be acted on by an update; the Grype policy step below still blocks an unfixed
+          # CRITICAL one and reports an unfixed HIGH one. Everything that has a fix blocks the build here, and the weekly rebuild picks the fix up.
           ignore-unfixed: true
           exit-code: '1'
           format: table
+          trivyignores: ${{ runner.temp }}/trivyignore
           version: v0.75.0
+
+      - name: Scan the image for secrets
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: prerender-image:ci
+          scanners: secret
+          exit-code: '1'
+          format: table
+          version: v0.75.0
+
+      - name: Scan the Dockerfile and the build files for misconfiguration
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          format: table
+          trivyignores: ${{ runner.temp }}/trivyignore
+          version: v0.75.0
+
+      # A second scanner with its own database, on the same image. Its report feeds the policy: known-exploited findings block, a CRITICAL
+      # finding blocks even with no fix yet, a HIGH one blocks when a fix exists. Nothing in the report is hidden: the summary lists it all.
+      - name: Scan the image with Grype
+        id: grype
+        uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+        with:
+          image: prerender-image:ci
+          fail-build: 'false'
+          output-format: json
+          cache-db: true
+
+      - name: Apply the vulnerability policy (known exploited, critical, fixable high)
+        env:
+          GRYPE_REPORT: ${{ steps.grype.outputs.json }}
+        run: node scripts/vuln-policy.js --grype "$GRYPE_REPORT" --exceptions security/vulnerability-exceptions.json --summary "$GITHUB_STEP_SUMMARY"
 
       # Every run, pull requests included, rehearses the promotion without a registry: the archive is copied with its attestations to a local OCI
       # layout, as the publish job copies it to ghcr.io. A problem with the archive or the copy shows on the pull request, not on main.
@@ -185,9 +228,15 @@ jobs:
           skopeo copy --all --digestfile "$RUNNER_TEMP/dry-digest.txt" "oci-archive:${RUNNER_TEMP}/image.oci.tar" "oci:${RUNNER_TEMP}/dry:rehearsal"
           digest="$(cat "$RUNNER_TEMP/dry-digest.txt")"
           echo "digest of the archive's index: ${digest}"
-          blob="$RUNNER_TEMP/dry/blobs/sha256/${digest#sha256:}"
-          test -s "$blob"
-          jq -e '[.manifests[]? | select(.annotations["vnd.docker.reference.type"] == "attestation-manifest")] | length >= 1' "$blob"
+          scripts/check-attestations.sh "$RUNNER_TEMP/dry" "$digest" "$RUNNER_TEMP/sbom.spdx.json"
+
+      - name: Keep the SBOM of the scanned image
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-spdx
+          path: ${{ runner.temp }}/sbom.spdx.json
+          retention-days: 30
+          if-no-files-found: error
 
       - name: Keep the scanned archive for the publish job
         if: github.event_name != 'pull_request'
