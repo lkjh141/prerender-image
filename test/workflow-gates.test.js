@@ -34,6 +34,20 @@ test('the image job builds one OCI archive and keeps it for the publish job', ()
   assert.match(image, /Rehearse the promotion/, 'every run rehearses the copy of the archive with its attestations');
 });
 
+test('the image job applies the scanning policy: Trivy (fixable, secrets, misconfiguration), Grype, dated exceptions and the SBOM', () => {
+  const image = job('image');
+  assert.match(image, /scripts\/vuln-policy\.js --exceptions security\/vulnerability-exceptions\.json --trivyignore/, 'the exceptions reach Trivy');
+  assert.match(image, /trivyignores: \$\{\{ runner\.temp \}\}\/trivyignore/);
+  assert.match(image, /scanners: secret/);
+  assert.match(image, /scan-type: config/);
+  assert.match(image, /anchore\/scan-action@[0-9a-f]{40}/);
+  assert.match(image, /scripts\/vuln-policy\.js --grype/, 'the Grype report goes through the policy');
+  assert.match(image, /scripts\/check-attestations\.sh/);
+  assert.match(image, /name: sbom-spdx/);
+  assert.doesNotMatch(image, /continue-on-error/, 'no scan in the image job may fail softly');
+  assert.doesNotMatch(image, /exit-code: '0'/, 'no scan may be told to pass');
+});
+
 test('the publish job never builds', () => {
   const publish = job('publish');
   assert.doesNotMatch(publish, /build-push-action|docker build|buildx build|setup-buildx/);

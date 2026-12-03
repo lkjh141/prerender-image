@@ -2,7 +2,10 @@
 
 # Base image pinned by digest. Dependabot proposes a new digest when the tag moves; the weekly rebuild also picks up
 # Alpine security fixes through `apk upgrade` below.
-ARG NODE_IMAGE=node:22-alpine3.22@sha256:cd7807368cf24826297cbad5dca1a44972ccfd770647db52a8c7589eb4599ac8
+# The Alpine branch matters because Chromium comes from it: Alpine 3.22 stopped at Chromium 142 (hundreds of unfixed Chromium advisories,
+# found by the Grype scan in build.yml on 2026-12-02; Trivy does not see them because Alpine's own advisory list omits Chromium), while
+# 3.24 ships Chromium 158. Move to the newest Alpine branch that the node image offers, and re-check the scan after every move.
+ARG NODE_IMAGE=node:22-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a
 
 FROM ${NODE_IMAGE} AS deps
 WORKDIR /app
