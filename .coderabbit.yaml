@@ -1,0 +1,21 @@
+# CodeRabbit settings for this repository (schema: https://coderabbit.ai/integrations/schema.v2.json).
+#
+# 1. Stacked pull requests. CodeRabbit reviews only pull requests whose base is the default branch unless the other base branches are listed.
+#    The hardening work is a stack, each pull request based on the one before it, so those were skipped ("Auto reviews are disabled on
+#    base/target branches other than the default branch"). `base_branches` lists, as regular expressions, the other bases that are reviewed.
+#
+# 2. Fewer than 10 stars. This is a CodeRabbit rule for public repositories on its free open-source plan, and no setting in this file changes
+#    it: reviews here do not start by themselves. Start one by ticking "Trigger review" in the CodeRabbit comment on the pull request, or by
+#    commenting `@coderabbitai review`. (It lifts by itself once the repository has 10 stars.)
+#
+# 3. The "Review skipped" status text is switched off (`review_status: false`) so that a pull request is not buried in notices that say the
+#    same thing; a review still posts its findings.
+language: "en-US"
+reviews:
+  review_status: false
+  auto_review:
+    enabled: true
+    base_branches:
+      - "hardening/.*"
+      - "fix/.*"
+      - "chore/.*"
