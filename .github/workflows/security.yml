@@ -34,6 +34,11 @@ jobs:
       # (build.yml, fetch-depth 0).
       VICE_SKIP_GIT_HISTORY: "1"
     steps:
+      - name: Watch the runner's network connections (audit only, plan H)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -76,6 +81,11 @@ jobs:
       contents: read
       security-events: write
     steps:
+      - name: Watch the runner's network connections (audit only, plan H)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -94,6 +104,11 @@ jobs:
       security-events: write # uploads the SARIF report
       actions: read
     steps:
+      - name: Watch the runner's network connections (audit only, plan H)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -128,6 +143,11 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Watch the runner's network connections (audit only, plan H)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
