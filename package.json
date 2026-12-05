@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "prerender": "5.21.6",
-    "ws": "^7.5.14"
+    "ws": "^8.23.1"
   },
   "overrides": {
     "uuid": "^11.1.1"
