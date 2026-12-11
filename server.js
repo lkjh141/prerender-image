@@ -11,6 +11,7 @@ const { createFront } = require('./lib/front');
 const { createWatchdog } = require('./lib/watchdog');
 const { createReleasePlugin } = require('./lib/release');
 const { createOrphanPlugin } = require('./lib/orphans');
+const { createStaticNoscriptPlugin } = require('./lib/staticnoscript');
 
 const log = message => console.log(`${new Date().toISOString()} ${message}`);
 
@@ -119,6 +120,9 @@ async function main() {
   // Script removal goes FIRST. With any status other than 200 the headers plugin ends the plugin chain, and a plugin registered after
   // it never runs: in the stock order, every 404 page kept its application scripts.
   server.use(prerender.removeScriptTags());
+  // The shell's home-page <noscript> block (with its H1) is removed from every page that is not the home page (lib/staticnoscript.js).
+  // Before httpHeaders, like the script removal: with a status other than 200 the headers plugin ends the chain.
+  server.use(createStaticNoscriptPlugin());
   server.use(prerender.httpHeaders());
   // Last, so it runs after everything that reads the finished request: it hands the request's memory back (lib/release.js).
   server.use(createReleasePlugin());
