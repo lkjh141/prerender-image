@@ -115,14 +115,14 @@ jobs:
       # The action downloads grype from GitHub releases on every run and fails when that download answers 5xx. The scan is
       # tried a second time only when the first attempt fails; a real finding fails both attempts, so a finding is never
       # hidden, and the job fails if the second attempt fails.
-      - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         id: scan
         continue-on-error: true
         with:
           path: "."
           fail-build: true
           severity-cutoff: critical
-      - uses: anchore/scan-action@27805bf3b4e84b4a5c980df22ed233c00390a439 # v7.4.2
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
         id: scan-retry
         if: steps.scan.outcome == 'failure'
         with:
